@@ -3389,3 +3389,198 @@
     max-width: 430px;
   }
 }
+
+
+/* =========================================
+   BULK IMPORT - SEARCH & PAGINATION
+========================================= */
+
+.bulk-import-search {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  min-height: 42px;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  margin: 14px 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.bulk-import-search::placeholder {
+  color: #94a3b8;
+}
+
+.bulk-import-search:focus {
+  border-color: #5946dc;
+  box-shadow: 0 0 0 3px rgba(89, 70, 220, 0.12);
+}
+
+.bulk-import-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 12px 0 24px;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.bulk-import-pagination > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bulk-import-pagination button {
+  padding: 9px 15px;
+  border: none;
+  border-radius: 7px;
+  background: #5946dc;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bulk-import-pagination button:hover:not(:disabled) {
+  background: #4932c5;
+}
+
+.bulk-import-pagination button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .bulk-import-search {
+    max-width: 100%;
+  }
+
+  .bulk-import-pagination {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+
+/* Page heading with information tooltip */
+.page-heading-with-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 18px;
+}
+
+.page-heading-with-info h2 {
+  margin: 0;
+}
+
+.page-info-tooltip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #7893b8;
+  cursor: help;
+}
+
+.page-info-tooltip svg {
+  transition: color 0.2s ease;
+}
+
+.page-info-tooltip:hover svg {
+  color: #426da8;
+}
+
+.page-info-tooltip-text {
+  visibility: hidden;
+  opacity: 0;
+  position: absolute;
+  z-index: 100;
+  left: 50%;
+  bottom: calc(100% + 12px);
+  transform: translateX(-50%) translateY(4px);
+  width: 310px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  background: #eaf3ff;
+  border: 1px solid #cbdff7;
+  color: #345477;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+  box-shadow: 0 4px 14px rgba(42, 75, 115, 0.12);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.page-info-tooltip:hover .page-info-tooltip-text,
+.page-info-tooltip:focus-within .page-info-tooltip-text {
+  visibility: visible;
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.page-title-with-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.page-title-with-info h2 {
+  margin: 0;
+}
+
+.info-tooltip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.info-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid #91a9c8;
+  border-radius: 50%;
+  color: #6686ad;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+  cursor: help;
+}
+
+.tooltip-text {
+  visibility: hidden;
+  opacity: 0;
+  position: absolute;
+  left: 22px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 280px;
+  padding: 10px 12px;
+  background: #eaf1fb;
+  color: #344b68;
+  border: 1px solid #d4e0f0;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  z-index: 100;
+  transition: opacity 0.2s ease;
+}
+
+.info-tooltip:hover .tooltip-text {
+  visibility: visible;
+  opacity: 1;
+}

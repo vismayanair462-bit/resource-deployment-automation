@@ -1,5 +1,6 @@
 
 import { useEffect, useState } from "react";
+import { Info } from "lucide-react";
 import {
   getEmployeeMappings,
   updateEmployeeMapping,
@@ -9,86 +10,6 @@ import {
   getApplicationPreferences,
   saveApplicationPreferences
 } from "../services/api";
-
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function normalizeEmailList(value) {
-  return [...new Set(
-    String(value || "")
-      .split(/[;,\n]+/)
-      .map((email) => email.trim())
-      .filter(Boolean)
-  )];
-}
-
-function EmailChipInput({ value, onChange, placeholder, id }) {
-  const [draft, setDraft] = useState("");
-  const emails = normalizeEmailList(value);
-
-  function addDraft() {
-    const candidates = draft.split(/[;,\n]+/).map((email) => email.trim()).filter(Boolean);
-    if (!candidates.length) return;
-
-    const invalid = candidates.find((email) => !EMAIL_PATTERN.test(email));
-    if (invalid) {
-      window.alert(`\"${invalid}\" is not a valid email address.`);
-      return;
-    }
-
-    onChange([...new Set([...emails, ...candidates])].join(", "));
-    setDraft("");
-  }
-
-  function removeEmail(emailToRemove) {
-    onChange(emails.filter((email) => email !== emailToRemove).join(", "));
-  }
-
-  function handleKeyDown(event) {
-    if (event.key === "Enter" || event.key === "," || event.key === ";") {
-      event.preventDefault();
-      addDraft();
-    } else if (event.key === "Backspace" && !draft && emails.length) {
-      removeEmail(emails[emails.length - 1]);
-    }
-  }
-
-  function handlePaste(event) {
-    const pasted = event.clipboardData.getData("text");
-    if (/[;,\n]/.test(pasted)) {
-      event.preventDefault();
-      const candidates = pasted.split(/[;,\n]+/).map((email) => email.trim()).filter(Boolean);
-      const invalid = candidates.find((email) => !EMAIL_PATTERN.test(email));
-      if (invalid) {
-        window.alert(`\"${invalid}\" is not a valid email address.`);
-        return;
-      }
-      onChange([...new Set([...emails, ...candidates])].join(", "));
-    }
-  }
-
-  return (
-    <div className="email-chip-input" onClick={() => document.getElementById(`${id}-draft`)?.focus()}>
-      {emails.map((email) => (
-        <span className="email-chip" key={email}>
-          {email}
-          <button type="button" aria-label={`Remove ${email}`} onClick={(event) => { event.stopPropagation(); removeEmail(email); }}>×</button>
-        </span>
-      ))}
-      <input
-        id={`${id}-draft`}
-        type="text"
-        value={draft}
-        placeholder={emails.length ? "Add another email..." : placeholder}
-        onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={handleKeyDown}
-        onPaste={handlePaste}
-        onBlur={addDraft}
-        aria-label={placeholder}
-      />
-    </div>
-  );
-}
 
 function Settings() {
   // Employee mapping states
@@ -112,26 +33,26 @@ function Settings() {
   const [emailSaving, setEmailSaving] = useState(false);
   const [emailError, setEmailError] = useState("");
   const [emailSuccess, setEmailSuccess] = useState("");
-  const [preferences, setPreferences] = useState({
-  date_format: "DD-MM-YYYY",
-  records_per_page: 10,
-  confirm_before_delete: "true"
-});
-const [preferencesLoading, setPreferencesLoading] = useState(true);
-const [preferencesSaving, setPreferencesSaving] = useState(false);
-const [preferencesError, setPreferencesError] = useState("");
-const [preferencesSuccess, setPreferencesSuccess] = useState("");
 
-  // Load both configurations when Settings opens
+  // Application preferences
+  const [preferences, setPreferences] = useState({
+    date_format: "DD-MM-YYYY",
+    records_per_page: 10,
+    confirm_before_delete: "true"
+  });
+
+  const [preferencesLoading, setPreferencesLoading] = useState(true);
+  const [preferencesSaving, setPreferencesSaving] = useState(false);
+  const [preferencesError, setPreferencesError] = useState("");
+  const [preferencesSuccess, setPreferencesSuccess] = useState("");
+
   useEffect(() => {
     fetchMappings();
     fetchEmailConfiguration();
     fetchApplicationPreferences();
   }, []);
 
-  // ==========================================
   // EMPLOYEE MAPPING FUNCTIONS
-  // ==========================================
 
   async function fetchMappings() {
     try {
@@ -187,39 +108,36 @@ const [preferencesSuccess, setPreferencesSuccess] = useState("");
     }
   }
 
-async function handleDelete(mapping) {
-  // Check whether deletion confirmation is enabled
-  if (preferences.confirm_before_delete === "true") {
-    const confirmed = window.confirm(
-      `Are you sure you want to delete the mapping for ${mapping.employee_name}?`
-    );
+  async function handleDelete(mapping) {
+    if (preferences.confirm_before_delete === "true") {
+      const confirmed = window.confirm(
+        `Are you sure you want to delete the mapping for ${mapping.employee_name}?`
+      );
 
-    if (!confirmed) return;
-  }
-
-  try {
-    setError("");
-
-    await deleteEmployeeMapping(mapping.id);
-
-    setMappings((previous) =>
-      previous.filter((item) => item.id !== mapping.id)
-    );
-
-    if (editingMapping?.id === mapping.id) {
-      setEditingMapping(null);
+      if (!confirmed) return;
     }
-  } catch (err) {
-    setError(
-      err.response?.data?.detail ||
-      "Unable to delete employee mapping."
-    );
-  }
-}
 
-  // ==========================================
+    try {
+      setError("");
+
+      await deleteEmployeeMapping(mapping.id);
+
+      setMappings((previous) =>
+        previous.filter((item) => item.id !== mapping.id)
+      );
+
+      if (editingMapping?.id === mapping.id) {
+        setEditingMapping(null);
+      }
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        "Unable to delete employee mapping."
+      );
+    }
+  }
+
   // EMAIL CONFIGURATION FUNCTIONS
-  // ==========================================
 
   async function fetchEmailConfiguration() {
     try {
@@ -275,9 +193,7 @@ async function handleDelete(mapping) {
         default_body: response.data.default_body || ""
       });
 
-      setEmailSuccess(
-        "Email configuration saved successfully."
-      );
+      setEmailSuccess("Email configuration saved successfully.");
     } catch (err) {
       console.error("Error saving email configuration:", err);
 
@@ -290,82 +206,77 @@ async function handleDelete(mapping) {
     }
   }
 
-  // ==========================================
-// APPLICATION PREFERENCES FUNCTIONS
-// ==========================================
+  // APPLICATION PREFERENCES FUNCTIONS
 
-async function fetchApplicationPreferences() {
-  try {
-    setPreferencesLoading(true);
+  async function fetchApplicationPreferences() {
+    try {
+      setPreferencesLoading(true);
 
-    const response = await getApplicationPreferences();
+      const response = await getApplicationPreferences();
 
-    setPreferences({
-      date_format: response.data.date_format || "DD-MM-YYYY",
-      records_per_page: response.data.records_per_page || 10,
-      confirm_before_delete:
-        response.data.confirm_before_delete || "true"
-    });
-
-  } catch (err) {
-    console.error("Error loading application preferences:", err);
-    setPreferencesError("Unable to load application preferences.");
-  } finally {
-    setPreferencesLoading(false);
+      setPreferences({
+        date_format: response.data.date_format || "DD-MM-YYYY",
+        records_per_page: response.data.records_per_page || 10,
+        confirm_before_delete:
+          response.data.confirm_before_delete || "true"
+      });
+    } catch (err) {
+      console.error("Error loading application preferences:", err);
+      setPreferencesError("Unable to load application preferences.");
+    } finally {
+      setPreferencesLoading(false);
+    }
   }
-}
 
-function handlePreferenceChange(event) {
-  const { name, value } = event.target;
-  if (name === "records_per_page") {
-  setCurrentPage(1);
-}
+  function handlePreferenceChange(event) {
+    const { name, value } = event.target;
 
-  setPreferences((previous) => ({
-    ...previous,
-    [name]: value
-  }));
+    if (name === "records_per_page") {
+      setCurrentPage(1);
+    }
 
-  setPreferencesSuccess("");
-  setPreferencesError("");
-}
+    setPreferences((previous) => ({
+      ...previous,
+      [name]: value
+    }));
 
-async function handleSavePreferences(event) {
-  event.preventDefault();
-
-  try {
-    setPreferencesSaving(true);
-    setPreferencesError("");
     setPreferencesSuccess("");
-
-    const payload = {
-      ...preferences,
-      records_per_page: Number(preferences.records_per_page)
-    };
-
-    const response = await saveApplicationPreferences(payload);
-
-    setPreferences(response.data.preferences);
-
-    setPreferencesSuccess(
-      "Application preferences saved successfully."
-    );
-
-  } catch (err) {
-    console.error("Error saving application preferences:", err);
-
-    setPreferencesError(
-      err.response?.data?.detail ||
-      "Unable to save application preferences."
-    );
-  } finally {
-    setPreferencesSaving(false);
+    setPreferencesError("");
   }
-}
 
-  // ==========================================
-  // SEARCH EMPLOYEE MAPPINGS
-  // ==========================================
+  async function handleSavePreferences(event) {
+    event.preventDefault();
+
+    try {
+      setPreferencesSaving(true);
+      setPreferencesError("");
+      setPreferencesSuccess("");
+
+      const payload = {
+        ...preferences,
+        records_per_page: Number(preferences.records_per_page)
+      };
+
+      const response = await saveApplicationPreferences(payload);
+
+      setPreferences(response.data.preferences);
+
+      setPreferencesSuccess(
+        "Application preferences saved successfully."
+      );
+    } catch (err) {
+      console.error("Error saving application preferences:", err);
+
+      setPreferencesError(
+        err.response?.data?.detail ||
+        "Unable to save application preferences."
+      );
+    } finally {
+      setPreferencesSaving(false);
+    }
+  }
+
+  // SEARCH AND PAGINATION
 
   const filteredMappings = mappings.filter((mapping) =>
     [
@@ -378,26 +289,35 @@ async function handleSavePreferences(event) {
       .includes(searchTerm.trim().toLowerCase())
   );
 
-    const recordsPerPage = Number(preferences.records_per_page);
-    const totalPages = Math.ceil(filteredMappings.length / recordsPerPage);
+  const recordsPerPage = Number(preferences.records_per_page);
+  const totalPages = Math.ceil(filteredMappings.length / recordsPerPage);
 
-    const startIndex = (currentPage - 1) * recordsPerPage;
+  const startIndex = (currentPage - 1) * recordsPerPage;
 
-    const paginatedMappings = filteredMappings.slice(
+  const paginatedMappings = filteredMappings.slice(
     startIndex,
     startIndex + recordsPerPage
-    );
+  );
 
-  // ==========================================
   // UI
-  // ==========================================
 
   return (
     <div className="settings-page">
 
       <div className="page-heading">
-        <h2>Settings</h2>
-        <p>Manage your application preferences and configurations.</p>
+        <div className="page-title-with-info">
+          <h2>Settings</h2>
+
+          <div className="page-info-tooltip">
+            <Info size={15} strokeWidth={2} />
+
+            <span className="page-info-tooltip-text">
+              Manage default email settings, employee mappings,
+              and application preferences such as date format
+              and records per page.
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* EMAIL CONFIGURATION */}
@@ -420,22 +340,26 @@ async function handleSavePreferences(event) {
             <div className="email-config-field">
               <label htmlFor="default_to">Default To</label>
 
-              <EmailChipInput
+              <input
                 id="default_to"
+                type="email"
+                name="default_to"
                 value={emailConfig.default_to}
-                onChange={(value) => setEmailConfig((previous) => ({ ...previous, default_to: value }))}
-                placeholder="Enter recipient email and press Enter"
+                onChange={handleEmailInputChange}
+                placeholder="Enter default recipient email"
               />
             </div>
 
             <div className="email-config-field">
               <label htmlFor="default_cc">Default CC</label>
 
-              <EmailChipInput
+              <input
                 id="default_cc"
+                type="text"
+                name="default_cc"
                 value={emailConfig.default_cc}
-                onChange={(value) => setEmailConfig((previous) => ({ ...previous, default_cc: value }))}
-                placeholder="Enter CC email and press Enter"
+                onChange={handleEmailInputChange}
+                placeholder="Enter CC email addresses"
               />
             </div>
 
@@ -466,24 +390,15 @@ async function handleSavePreferences(event) {
             </div>
 
             {emailError && (
-              <p className="error-message">
-                {emailError}
-              </p>
+              <p className="error-message">{emailError}</p>
             )}
 
             {emailSuccess && (
-              <p className="success-message">
-                {emailSuccess}
-              </p>
+              <p className="success-message">{emailSuccess}</p>
             )}
 
-            <button
-              type="submit"
-              disabled={emailSaving}
-            >
-              {emailSaving
-                ? "Saving..."
-                : "Save Email Configuration"}
+            <button type="submit" disabled={emailSaving}>
+              {emailSaving ? "Saving..." : "Save Email Configuration"}
             </button>
           </form>
         )}
@@ -510,14 +425,15 @@ async function handleSavePreferences(event) {
                 placeholder="Search by employee number, name or Apexon ID..."
                 value={searchTerm}
                 onChange={(event) => {
-                    setSearchTerm(event.target.value);
-                    setCurrentPage(1);
+                  setSearchTerm(event.target.value);
+                  setCurrentPage(1);
                 }}
               />
             </div>
 
             <p>
-              Showing {paginatedMappings.length} of {filteredMappings.length} matching mappings
+              Showing {paginatedMappings.length} of{" "}
+              {filteredMappings.length} matching mappings
             </p>
 
             <div className="mapping-table-container">
@@ -566,26 +482,27 @@ async function handleSavePreferences(event) {
                 </tbody>
               </table>
             </div>
+
             <div className="pagination-controls">
-            <button
+              <button
                 type="button"
                 onClick={() => setCurrentPage((previous) => previous - 1)}
                 disabled={currentPage === 1}
-            >
+              >
                 Previous
-            </button>
+              </button>
 
-            <span>
+              <span>
                 Page {currentPage} of {totalPages || 1}
-            </span>
+              </span>
 
-            <button
+              <button
                 type="button"
                 onClick={() => setCurrentPage((previous) => previous + 1)}
                 disabled={currentPage >= totalPages}
-            >
+              >
                 Next
-            </button>
+              </button>
             </div>
           </>
         )}
@@ -651,86 +568,83 @@ async function handleSavePreferences(event) {
 
       {/* APPLICATION PREFERENCES */}
 
-      <div className="settings-section application-preferences-section">
-  <div className="application-preferences-heading">
-    <div>
-      <h3>Application Preferences</h3>
-      <p>
-        Customize how the application displays and manages information.
-      </p>
-    </div>
-  </div>
+      <div className="settings-section">
+        <h3>Application Preferences</h3>
 
-  {preferencesLoading ? (
-    <p className="preferences-loading">Loading application preferences...</p>
-  ) : (
-    <form
-      className="application-preferences-form"
-      onSubmit={handleSavePreferences}
-    >
-      <div className="preference-field">
-        <label htmlFor="date_format">Date Format</label>
+        <p>
+          Customize how the application displays and manages information.
+        </p>
 
-        <select
-          id="date_format"
-          name="date_format"
-          value={preferences.date_format}
-          onChange={handlePreferenceChange}
-        >
-          <option value="DD-MM-YYYY">DD-MM-YYYY</option>
-          <option value="MM-DD-YYYY">MM-DD-YYYY</option>
-          <option value="YYYY-MM-DD">YYYY-MM-DD</option>
-        </select>
+        {preferencesLoading ? (
+          <p>Loading application preferences...</p>
+        ) : (
+          <form
+            className="email-configuration-form"
+            onSubmit={handleSavePreferences}
+          >
+            <div className="email-config-field">
+              <label htmlFor="date_format">Date Format</label>
+
+              <select
+                id="date_format"
+                name="date_format"
+                value={preferences.date_format}
+                onChange={handlePreferenceChange}
+              >
+                <option value="DD-MM-YYYY">DD-MM-YYYY</option>
+                <option value="MM-DD-YYYY">MM-DD-YYYY</option>
+                <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+              </select>
+            </div>
+
+            <div className="email-config-field">
+              <label htmlFor="records_per_page">
+                Records Per Page
+              </label>
+
+              <select
+                id="records_per_page"
+                name="records_per_page"
+                value={preferences.records_per_page}
+                onChange={handlePreferenceChange}
+              >
+                <option value={10}>10</option>
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+              </select>
+            </div>
+
+            <div className="email-config-field">
+              <label htmlFor="confirm_before_delete">
+                Confirm Before Deleting
+              </label>
+
+              <select
+                id="confirm_before_delete"
+                name="confirm_before_delete"
+                value={preferences.confirm_before_delete}
+                onChange={handlePreferenceChange}
+              >
+                <option value="true">Yes</option>
+                <option value="false">No</option>
+              </select>
+            </div>
+
+            {preferencesError && (
+              <p className="error-message">{preferencesError}</p>
+            )}
+
+            {preferencesSuccess && (
+              <p className="success-message">{preferencesSuccess}</p>
+            )}
+
+            <button type="submit" disabled={preferencesSaving}>
+              {preferencesSaving ? "Saving..." : "Save Preferences"}
+            </button>
+          </form>
+        )}
       </div>
-
-      <div className="preference-field">
-        <label htmlFor="records_per_page">
-          Records Per Page
-        </label>
-
-        <select
-          id="records_per_page"
-          name="records_per_page"
-          value={preferences.records_per_page}
-          onChange={handlePreferenceChange}
-        >
-          <option value={10}>10</option>
-          <option value={20}>20</option>
-          <option value={50}>50</option>
-          <option value={100}>100</option>
-        </select>
-      </div>
-
-      <div className="preference-field">
-        <label htmlFor="confirm_before_delete">
-          Confirm Before Deleting
-        </label>
-
-        <select
-          id="confirm_before_delete"
-          name="confirm_before_delete"
-          value={preferences.confirm_before_delete}
-          onChange={handlePreferenceChange}
-        >
-          <option value="true">Yes</option>
-          <option value="false">No</option>
-        </select>
-      </div>
-
-      {preferencesError && (
-        <p className="error-message">{preferencesError}</p>
-      )}
-
-      {preferencesSuccess && (
-        <p className="success-message">{preferencesSuccess}</p>
-      )}
-
-      <button type="submit" disabled={preferencesSaving}>
-        {preferencesSaving ? "Saving..." : "Save Preferences"}
-      </button>
-    </form>
-  )}
-</div>
 
     </div>
   );
