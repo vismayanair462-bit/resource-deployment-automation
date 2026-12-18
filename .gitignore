@@ -1,0 +1,50 @@
+
+# Dependencies
+node_modules/
+venv/
+env/
+.venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Google OAuth credentials
+credentials.json
+token.json
+client_secret*.json
+
+# Database backups
+*.dump
+*.sql
+*.bak
+
+# Generated files
+*.log
+*.tmp.xlsx
+Deployment_List_Output.xlsx
+output_test.xlsx
+
+# Build output
+dist/
+build/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Company and employee data - never publish
+backend/data/ResourceMaster.xlsx
+backend/data/DeploymentTemplate.xlsx
+# Temporary test environment
+backend/venv_test/
