@@ -118,10 +118,12 @@ function UploadPanel({ onProcessed, onProcessingStart }) {
     }
   }
 
-  async function handleProcessingError(error) {
+  async function handleProcessingError(error, extraNote = "") {
     console.error("Processing failed:", error);
 
     const responseData = error.response?.data;
+    const appendNote = (message) =>
+      extraNote ? `${message} ${extraNote}` : message;
 
     if (responseData instanceof Blob) {
       try {
@@ -132,20 +134,25 @@ function UploadPanel({ onProcessed, onProcessingStart }) {
         if (detail?.unmatched_employee_ids) {
           setUnmappedEmployees(detail.unmatched_employee_ids);
           setUnmappedLocations(detail.unmapped_locations || []);
-          setProcessingError(detail.message || "");
+          setProcessingError(appendNote(detail.message || ""));
         } else {
           setProcessingError(
-            detail?.message ||
-              "Unable to process the Resource Master file."
+            appendNote(
+              detail?.message ||
+                "Unable to process the Resource Master file."
+            )
           );
         }
       } catch {
-        setProcessingError("Unable to read the processing error.");
+        setProcessingError(appendNote("Unable to read the processing error."));
       }
     } else {
       setProcessingError(
-        responseData?.detail ||
-          "Unable to process the Resource Master file."
+        appendNote(
+          responseData?.detail ||
+            error.message ||
+            "Unable to process the Resource Master file."
+        )
       );
     }
   }
@@ -184,6 +191,13 @@ function UploadPanel({ onProcessed, onProcessingStart }) {
     setIsSaving(true);
     setProcessingError("");
 
+    // Track which employees still need saving. If a save fails partway
+    // through the loop, only the ones still in this list are kept in the
+    // UI for retry - an already-saved employee is never resubmitted (which
+    // would otherwise fail with "This employee number is already mapped.").
+    const remainingEmployees = [...unmappedEmployees];
+    const totalToSave = unmappedEmployees.length;
+
     try {
       for (const employee of unmappedEmployees) {
         const employeeNumber = String(
@@ -197,25 +211,48 @@ function UploadPanel({ onProcessed, onProcessingStart }) {
           ).trim(),
           apexon_emp_id: apexonIds[employeeNumber].trim(),
         });
+
+        const savedIndex = remainingEmployees.findIndex(
+          (pending) =>
+            String(pending["Employee Number"]).trim() === employeeNumber
+        );
+        if (savedIndex !== -1) remainingEmployees.splice(savedIndex, 1);
       }
 
       setIsProcessing(true);
       setUnmappedEmployees([]);
       setApexonIds({});
 
-      // Reprocess the original Resource Master.
+      // Reprocess the original Resource Master. Routed through the same
+      // handleProcessingError used for the initial upload, so that if
+      // reprocessing surfaces a *new* 422, it repopulates the structured
+      // Unmapped Employees/Locations UI instead of a flat error string.
       await processResourceMaster(selectedFile);
     } catch (error) {
-      console.error("Mapping save or reprocessing failed:", error);
+      const savedCount = totalToSave - remainingEmployees.length;
+      const partiallySaved = savedCount > 0 && remainingEmployees.length > 0;
 
-      const detail = error.response?.data?.detail;
+      if (partiallySaved) {
+        setUnmappedEmployees(remainingEmployees);
+        setApexonIds((previous) => {
+          const next = {};
+          for (const employee of remainingEmployees) {
+            const employeeNumber = String(
+              employee["Employee Number"]
+            ).trim();
+            if (previous[employeeNumber] !== undefined) {
+              next[employeeNumber] = previous[employeeNumber];
+            }
+          }
+          return next;
+        });
+      }
 
-      setProcessingError(
-        typeof detail === "string"
-          ? detail
-          : detail?.message ||
-              error.message ||
-              "Unable to save mappings or reprocess the file."
+      await handleProcessingError(
+        error,
+        partiallySaved
+          ? `${savedCount} of ${totalToSave} mapping(s) were saved before this error; the rest are still pending below.`
+          : ""
       );
     } finally {
       setIsSaving(false);
@@ -313,6 +350,14 @@ function UploadPanel({ onProcessed, onProcessingStart }) {
             These mappings will be saved for future uploads.
           </p>
 
+          <p>
+            <strong>
+              {unmappedEmployees.length} new employee
+              {unmappedEmployees.length === 1 ? "" : "s"} require
+              {unmappedEmployees.length === 1 ? "s" : ""} mapping
+            </strong>
+          </p>
+
           {unmappedEmployees.map((employee) => {
             const employeeNumber = String(
               employee["Employee Number"]
@@ -326,6 +371,9 @@ function UploadPanel({ onProcessed, onProcessingStart }) {
                 <div>
                   <strong>{employee["Employee Name"]}</strong>
                   <small>Employee Number: {employeeNumber}</small>
+                  <span className="status-badge status-failed">
+                    Mapping Required
+                  </span>
                 </div>
 
                 <input
