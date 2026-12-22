@@ -1,12 +1,25 @@
 
 import { useEffect, useState } from "react";
 import {Users, RefreshCw, UserPlus, Pencil, X, UserX, Info} from "lucide-react";
-import {getUsers, createUser, updateUser, deleteUser} from "../services/api";
+import {
+  getUsers,
+  createUser,
+  updateUser,
+  deleteUser,
+  getApplicationPreferences,
+} from "../services/api";
+import { formatDate } from "../utils/formatDate";
 
 function UserManagement() {
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [dateFormat, setDateFormat] = useState("DD-MM-YYYY");
+  // Fail-safe default: if the preference can't be loaded, still require
+  // confirmation before deleting rather than silently skipping it.
+  const [confirmBeforeDelete, setConfirmBeforeDelete] = useState("true");
+  const [recordsPerPage, setRecordsPerPage] = useState(10);
+  const [currentPage, setCurrentPage] = useState(1);
 
   const [showAddForm, setShowAddForm] = useState(false);
 
@@ -47,6 +60,21 @@ function UserManagement() {
       );
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function fetchPreferences() {
+    try {
+      const response = await getApplicationPreferences();
+      setDateFormat(response.data.date_format || "DD-MM-YYYY");
+      setConfirmBeforeDelete(response.data.confirm_before_delete || "true");
+      setRecordsPerPage(Number(response.data.records_per_page) || 10);
+    } catch (err) {
+      console.error("Unable to fetch application preferences:", err);
+      // Leave dateFormat/confirmBeforeDelete/recordsPerPage at their safe
+      // defaults set above - in particular, confirmBeforeDelete stays
+      // "true" so a failed preference request never silently skips
+      // confirmation.
     }
   }
 
@@ -118,11 +146,13 @@ function UserManagement() {
   };
 
   const handleDeleteUser = async (user) => {
-    const confirmed = window.confirm(
-      `Are you sure you want to deactivate ${user.name}? They will no longer be able to log in.`
-    );
+    if (confirmBeforeDelete === "true") {
+      const confirmed = window.confirm(
+        `Are you sure you want to deactivate ${user.name}? They will no longer be able to log in.`
+      );
 
-    if (!confirmed) return;
+      if (!confirmed) return;
+    }
 
     try {
       await deleteUser(user.id);
@@ -136,7 +166,14 @@ function UserManagement() {
 
   useEffect(() => {
     loadUsers();
+    fetchPreferences();
   }, []);
+
+  // Reset to page 1 whenever the records-per-page preference changes, so
+  // the user never lands on a stale/out-of-range page.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [recordsPerPage]);
 
   const activeUsers = users.filter(
     (user) => user.is_active
@@ -145,6 +182,21 @@ function UserManagement() {
   const inactiveUsers = users.filter(
     (user) => !user.is_active
   ).length;
+
+  // Pagination is applied last, after any existing filtering of `users`
+  // (there is currently no search/role filter in this component - the
+  // table always renders the full `users` list - so this paginates the
+  // complete, unfiltered array).
+  const totalPages = Math.max(
+    Math.ceil(users.length / recordsPerPage),
+    1
+  );
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const startIndex = (safeCurrentPage - 1) * recordsPerPage;
+  const paginatedUsers = users.slice(
+    startIndex,
+    startIndex + recordsPerPage
+  );
 
   return (
     <div className="user-management">
@@ -481,7 +533,7 @@ function UserManagement() {
             </thead>
 
             <tbody>
-              {users.map((user) => (
+              {paginatedUsers.map((user) => (
                 <tr key={user.id}>
                   <td>{user.name}</td>
                   <td>{user.email}</td>
@@ -502,11 +554,7 @@ function UserManagement() {
                     </span>
                   </td>
 
-                  <td>
-                    {user.created_at
-                      ? new Date(user.created_at).toLocaleDateString()
-                      : "-"}
-                  </td>
+                  <td>{formatDate(user.created_at, dateFormat)}</td>
 
                   <td>
                     <button
@@ -531,6 +579,38 @@ function UserManagement() {
               ))}
             </tbody>
           </table>
+        )}
+
+        {!loading && users.length > 0 && (
+          <div className="bulk-import-pagination">
+            <span>
+              Showing{" "}
+              {startIndex + 1}
+              {" - "}
+              {Math.min(startIndex + recordsPerPage, users.length)}
+              {" of "}
+              {users.length} records
+            </span>
+
+            <div>
+              <button
+                disabled={safeCurrentPage === 1}
+                onClick={() => setCurrentPage(safeCurrentPage - 1)}
+              >
+                Previous
+              </button>
+              <span>
+                {" "}
+                Page {safeCurrentPage} of {totalPages}{" "}
+              </span>
+              <button
+                disabled={safeCurrentPage >= totalPages}
+                onClick={() => setCurrentPage(safeCurrentPage + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </div>
         )}
 
       </div>

@@ -1,5 +1,9 @@
+import logging
+import time
+
 from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 import pandas as pd
 import json
 from io import BytesIO
@@ -32,6 +36,14 @@ from app.models import (ProcessingHistory, EmailLog, EmployeeMapping, EmailConfi
 from app.security import verify_password, create_access_token
 from app.auth import get_current_user, require_roles
 from app.security import hash_password
+
+# Diagnostic logging for the two background-processing endpoints
+# (Bulk Import preview, Resource Master upload). Never logs file contents,
+# employee personal information, passwords, tokens, or JWTs - only stage
+# names, timings, and row/record counts, so a hung request can be pinpointed
+# to an exact stage from the server console alone.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+processing_logger = logging.getLogger("app.processing")
 
 app = FastAPI()
 
@@ -364,29 +376,67 @@ def delete_user(
 def home():
     return{"message":"Resource Deployment Automation API"}
 
-@app.post("/upload-resource-master",dependencies=[Depends(require_roles("admin", "operator"))])
-async def upload_resource_master(background_tasks:BackgroundTasks,file:UploadFile=File(...), db:Session=Depends(get_db), current_user: User = Depends(require_roles("admin", "operator"))):
+def _run_resource_master_processing(contents, filename, db, current_user_id):
+    """Synchronous, CPU/IO-heavy core of Resource Master processing
+    (Excel parsing, filtering, employee/location mapping, template
+    generation, and the success-path history write).
 
-    # Validating the uploaded file
-    if not (file.filename or "").lower().endswith('.xlsx'):
-        raise HTTPException(status_code=400, detail="Please upload an excel file.")
+    This must only ever be called via run_in_threadpool (see the endpoint
+    below) so that it runs on a worker thread instead of blocking the
+    asyncio event loop - without this, every other request (Settings,
+    Processing History, Email Logs, etc.) would stall for the full
+    duration of this function on a single-worker uvicorn process.
 
-    reporting_month = "Unknown"
-    original_records = 0
-    filtered_records = 0
-    final_records = 0
-    active_records = 0
-    inactive_records = 0
-    history_saved = False
+    `db` is the same SQLAlchemy Session the endpoint received from
+    Depends(get_db). It is only ever touched by one thread at a time
+    (first here, sequentially; the endpoint does not touch it again until
+    after this call returns/raises), so handing it to a worker thread this
+    way is safe - SQLAlchemy Sessions are fine to use from a different
+    thread than they were created on, as long as two threads never use the
+    same Session concurrently, which is guaranteed here because this call
+    is awaited (run_in_threadpool) before control returns to the endpoint.
+
+    Returns a dict with everything the endpoint needs to build its
+    FileResponse. On failure, re-raises the original exception (the same
+    HTTPException for business-validation failures, or the original
+    unexpected exception otherwise) with a `.partial_stats` dict attached,
+    so the endpoint's except block can still record a "Failed"
+    ProcessingHistory row with whatever stats were computed so far - this
+    preserves the original (pre-threading) behavior exactly.
+    """
+    stats = {
+        "reporting_month": "Unknown",
+        "original_records": 0,
+        "filtered_records": 0,
+        "final_records": 0,
+        "active_records": 0,
+        "inactive_records": 0,
+    }
+    stage_t0 = time.monotonic()
+    processing_logger.info("upload-resource-master[worker]: started, %d bytes to parse", len(contents))
     try:
         # Reading the uploaded resource master
-        contents = await file.read()
         resource_df = pd.read_excel(BytesIO(contents), sheet_name="Resource Master")
+        processing_logger.info(
+            "upload-resource-master[worker]: resource master parsed, %d rows (%.2fs so far)",
+            len(resource_df), time.monotonic() - stage_t0
+        )
 
         # Reading the deployment template
         deployment_df = pd.read_excel(TEMPLATE_PATH,sheet_name="Sheet1")
+        processing_logger.info(
+            "upload-resource-master[worker]: deployment template parsed, %d rows (%.2fs so far)",
+            len(deployment_df), time.monotonic() - stage_t0
+        )
+
         # Retrieve manually saved employee mappings
+        processing_logger.info("upload-resource-master[worker]: querying saved employee mappings from PostgreSQL")
+        db_query_t0 = time.monotonic()
         saved_mappings = db.query(EmployeeMapping).all()
+        processing_logger.info(
+            "upload-resource-master[worker]: query returned %d saved mappings (%.2fs)",
+            len(saved_mappings), time.monotonic() - db_query_t0
+        )
 
         if saved_mappings:
             saved_mapping_df = pd.DataFrame([
@@ -416,19 +466,23 @@ async def upload_resource_master(background_tasks:BackgroundTasks,file:UploadFil
             )
 
         # Calculating/Determining the reporting month
-        reporting_month = get_reporting_month()
+        stats["reporting_month"] = reporting_month = get_reporting_month()
         reporting_period = pd.Period(reporting_month,freq='M')
 
         # Filtering the rows in the resource master file
         filtered_df = filter_resource_master(resource_df,reporting_month=str(reporting_period))
 
         # Mapping the employee ID and location details
+        processing_logger.info(
+            "upload-resource-master[worker]: filtering/mapping %d filtered rows (%.2fs so far)",
+            len(filtered_df), time.monotonic() - stage_t0
+        )
         mapped_df, unmatched_ids, unmapped_locations = map_resource_master(filtered_df,deployment_df)
 
         # Calculate processing statistics
-        original_records = len(resource_df)
-        filtered_records = len(filtered_df)
-        final_records = len(mapped_df)
+        stats["original_records"] = original_records = len(resource_df)
+        stats["filtered_records"] = filtered_records = len(filtered_df)
+        stats["final_records"] = final_records = len(mapped_df)
 
         status = (
             mapped_df["Employment Status"]
@@ -437,8 +491,8 @@ async def upload_resource_master(background_tasks:BackgroundTasks,file:UploadFil
             .str.lower()
         )
 
-        active_records = int((status == "active").sum())
-        inactive_records = final_records - active_records
+        stats["active_records"] = active_records = int((status == "active").sum())
+        stats["inactive_records"] = inactive_records = final_records - active_records
 
         # Stop processing if any mapping issues are found
         if unmatched_ids or unmapped_locations:
@@ -454,12 +508,19 @@ async def upload_resource_master(background_tasks:BackgroundTasks,file:UploadFil
         temp_file.close()
 
         # Generating the deployment template
+        processing_logger.info(
+            "upload-resource-master[worker]: generating output workbook (%.2fs so far)",
+            time.monotonic() - stage_t0
+        )
         generate_deployment_template(mapped_df,TEMPLATE_PATH,output_path,reporting_month)
-
+        processing_logger.info(
+            "upload-resource-master[worker]: output workbook written (%.2fs so far)",
+            time.monotonic() - stage_t0
+        )
 
         # Save processing details in PostgreSQL
         history = ProcessingHistory(
-            original_filename=file.filename,
+            original_filename=filename,
             reporting_month=reporting_month,
             original_records=original_records,
             filtered_records=filtered_records,
@@ -467,20 +528,90 @@ async def upload_resource_master(background_tasks:BackgroundTasks,file:UploadFil
             active_records=active_records,
             inactive_records=inactive_records,
             processing_status="Success",
-            created_by=current_user.id,
+            created_by=current_user_id,
         )
 
         db.add(history)
+        commit_t0 = time.monotonic()
         db.commit()
         db.refresh(history)
-        history_saved = True
-
+        processing_logger.info(
+            "upload-resource-master[worker]: history row committed, id=%s (%.2fs for commit, %.2fs total)",
+            history.id, time.monotonic() - commit_t0, time.monotonic() - stage_t0
+        )
 
         # Generate a unique ID for the Excel file
         file_id = str(uuid.uuid4())
 
         # Store the file path against the generated ID
         GENERATED_FILES[file_id] = {"path": output_path,"history_id": history.id}
+
+        return {
+            "output_path": output_path,
+            "file_id": file_id,
+            **stats,
+        }
+
+    except Exception as exc:
+        processing_logger.warning(
+            "upload-resource-master[worker]: failed after %.2fs: %s",
+            time.monotonic() - stage_t0, exc
+        )
+        exc.partial_stats = stats
+        raise
+
+
+@app.post("/upload-resource-master",dependencies=[Depends(require_roles("admin", "operator"))])
+async def upload_resource_master(background_tasks:BackgroundTasks,file:UploadFile=File(...), db:Session=Depends(get_db), current_user: User = Depends(require_roles("admin", "operator"))):
+
+    # Validating the uploaded file
+    processing_logger.info("upload-resource-master: request received, filename=%r", file.filename)
+
+    if not (file.filename or "").lower().endswith('.xlsx'):
+        raise HTTPException(status_code=400, detail="Please upload an excel file.")
+
+    reporting_month = "Unknown"
+    original_records = 0
+    filtered_records = 0
+    final_records = 0
+    active_records = 0
+    inactive_records = 0
+    history_saved = False
+    request_t0 = time.monotonic()
+    try:
+        # Reading the uploaded resource master
+        contents = await file.read()
+        processing_logger.info(
+            "upload-resource-master: file.read() complete, %d bytes (%.2fs); dispatching to worker thread",
+            len(contents), time.monotonic() - request_t0
+        )
+
+        # The actual parsing/filtering/mapping/template-generation work is
+        # entirely synchronous and CPU/IO-bound, so it runs on a worker
+        # thread instead of the event loop (see _run_resource_master_processing).
+        result = await run_in_threadpool(
+            _run_resource_master_processing,
+            contents,
+            file.filename,
+            db,
+            current_user.id,
+        )
+
+        processing_logger.info(
+            "upload-resource-master: worker thread returned (%.2fs total); building response",
+            time.monotonic() - request_t0
+        )
+
+        reporting_month = result["reporting_month"]
+        original_records = result["original_records"]
+        filtered_records = result["filtered_records"]
+        final_records = result["final_records"]
+        active_records = result["active_records"]
+        inactive_records = result["inactive_records"]
+        history_saved = True
+
+        output_path = result["output_path"]
+        file_id = result["file_id"]
 
         # Return the generated Excel file
         return FileResponse(
@@ -499,6 +630,22 @@ async def upload_resource_master(background_tasks:BackgroundTasks,file:UploadFil
             background=background_tasks
         )
     except Exception as e:
+        processing_logger.warning(
+            "upload-resource-master: request failed after %.2fs: %s",
+            time.monotonic() - request_t0, e
+        )
+
+        # Recover whatever stats were computed before the failure (set by
+        # _run_resource_master_processing even when it raises), so the
+        # failed-history row below carries the same information it always did.
+        partial_stats = getattr(e, "partial_stats", None)
+        if partial_stats:
+            reporting_month = partial_stats.get("reporting_month", reporting_month)
+            original_records = partial_stats.get("original_records", original_records)
+            filtered_records = partial_stats.get("filtered_records", filtered_records)
+            final_records = partial_stats.get("final_records", final_records)
+            active_records = partial_stats.get("active_records", active_records)
+            inactive_records = partial_stats.get("inactive_records", inactive_records)
 
         # Save failed processing attempt in PostgreSQL
         if not history_saved:
@@ -890,214 +1037,304 @@ def delete_employee_mapping(
         )
 
 
+def _build_employee_mapping_preview(contents, db):
+    """Synchronous, CPU-bound core of the Bulk Import preview (Excel
+    parsing plus the row-by-row comparison against existing mappings).
+
+    Must only be called via run_in_threadpool (see the endpoint below) -
+    otherwise it runs directly on the asyncio event loop and blocks every
+    other request on this single-worker uvicorn process for as long as the
+    uploaded workbook takes to parse and classify.
+
+    `db` is the same Session the endpoint received via Depends(get_db);
+    it is only read here (no writes - this is preview-only, matching the
+    original behavior), and only from this one thread at a time, so no
+    additional session needs to be created.
+    """
+    stage_t0 = time.monotonic()
+    processing_logger.info("import-preview[worker]: started, %d bytes to parse", len(contents))
+
+    # 2. Read the uploaded Deployment List workbook
+    deployment_df = pd.read_excel(
+        BytesIO(contents),
+        sheet_name="Sheet1"
+    )
+    processing_logger.info(
+        "import-preview[worker]: workbook parsed, %d rows (%.2fs so far)",
+        len(deployment_df), time.monotonic() - stage_t0
+    )
+
+    # 3. Validate required columns
+    required_columns = [
+        "Client Emp. ID",
+        "Apexon EMP ID",
+        "Employee Name"
+    ]
+
+    missing_columns = [
+        column
+        for column in required_columns
+        if column not in deployment_df.columns
+    ]
+
+    if missing_columns:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Missing required columns: {missing_columns}"
+        )
+
+    # 4. Keep only the columns needed for employee mapping
+    deployment_df = deployment_df[required_columns].copy()
+
+    # 4b. Drop rows that are completely empty across all three required
+    # columns. Excel worksheets frequently report a "used range" far past
+    # the real data - e.g. when formatting (borders, fills, a number
+    # format) was ever applied to whole columns - and openpyxl/pandas then
+    # read those trailing blank rows as if they were real rows. Without
+    # this step, every one of those phantom rows would be reported as an
+    # invalid record ("Missing required employee information."), even
+    # though it is not an employee row at all. A row that has SOME data
+    # but is missing a required field is a genuine invalid record and is
+    # NOT affected by this filter - it is still caught by the validation
+    # loop below exactly as before.
+    def _is_blank_column(series):
+        return series.isna() | (series.astype(str).str.strip() == "")
+
+    completely_blank_mask = (
+        _is_blank_column(deployment_df["Client Emp. ID"])
+        & _is_blank_column(deployment_df["Apexon EMP ID"])
+        & _is_blank_column(deployment_df["Employee Name"])
+    )
+    blank_row_count = int(completely_blank_mask.sum())
+    if blank_row_count:
+        deployment_df = deployment_df[~completely_blank_mask].reset_index(drop=True)
+    processing_logger.info(
+        "import-preview[worker]: dropped %d completely empty row(s) (likely past the real "
+        "data due to the worksheet's used range), %d row(s) remain to validate",
+        blank_row_count, len(deployment_df)
+    )
+
+    # 5. Normalize employee IDs and employee names
+    deployment_df["Client Emp. ID"] = (
+        deployment_df["Client Emp. ID"].apply(normalize_employee_id)
+    )
+
+    deployment_df["Apexon EMP ID"] = (
+        deployment_df["Apexon EMP ID"].apply(normalize_employee_id)
+    )
+
+    deployment_df["Employee Name"] = (
+        deployment_df["Employee Name"]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+    )
+
+    # 6. Retrieve existing mappings from PostgreSQL
+    processing_logger.info("import-preview[worker]: querying existing employee mappings from PostgreSQL")
+    db_query_t0 = time.monotonic()
+    existing_mappings = db.query(EmployeeMapping).all()
+    processing_logger.info(
+        "import-preview[worker]: query returned %d existing mappings (%.2fs)",
+        len(existing_mappings), time.monotonic() - db_query_t0
+    )
+
+    # Normalize database values too, so Excel and database IDs compare consistently
+    employee_lookup = {
+        normalize_employee_id(employee.employee_number): employee
+        for employee in existing_mappings
+        if normalize_employee_id(employee.employee_number)
+    }
+
+    apexon_lookup = {
+        normalize_employee_id(employee.apexon_emp_id): employee
+        for employee in existing_mappings
+        if normalize_employee_id(employee.apexon_emp_id)
+    }
+
+    # 7. Prepare classification lists
+    new_mappings = []
+    already_exists = []
+    conflicts = []
+    invalid_records = []
+
+    seen_employee_numbers = set()
+    seen_apexon_ids = set()
+
+    # 8. Compare uploaded records with existing mappings
+    processing_logger.info(
+        "import-preview[worker]: classification loop starting (%d rows)", len(deployment_df)
+    )
+    for _, row in deployment_df.iterrows():
+        employee_number = row["Client Emp. ID"]
+        apexon_emp_id = row["Apexon EMP ID"]
+        employee_name = row["Employee Name"]
+
+        # Check for missing required information
+        if (pd.isna(employee_number) or pd.isna(apexon_emp_id) or pd.isna(employee_name) or not str(employee_number).strip() or not str(apexon_emp_id).strip() or not str(employee_name).strip()):
+            invalid_records.append({
+                "employee_number": employee_number,
+                "employee_name": employee_name,
+                "apexon_emp_id": apexon_emp_id,
+                "reason": "Missing required employee information."
+            })
+            continue
+
+        # Check duplicates inside the uploaded Excel file
+        if (
+            employee_number in seen_employee_numbers
+            or apexon_emp_id in seen_apexon_ids
+        ):
+            invalid_records.append({
+                "employee_number": employee_number,
+                "employee_name": employee_name,
+                "apexon_emp_id": apexon_emp_id,
+                "reason": (
+                    "Duplicate employee number or Apexon EMP ID "
+                    "in uploaded file."
+                )
+            })
+            continue
+
+        seen_employee_numbers.add(employee_number)
+        seen_apexon_ids.add(apexon_emp_id)
+
+        existing_employee = employee_lookup.get(employee_number)
+        existing_apexon = apexon_lookup.get(apexon_emp_id)
+
+        if existing_employee:
+            existing_apexon_id = normalize_employee_id(
+                existing_employee.apexon_emp_id
+            )
+
+            if existing_apexon_id == apexon_emp_id:
+                # Employee number and Apexon ID already match
+                already_exists.append({
+                    "employee_number": employee_number,
+                    "employee_name": employee_name,
+                    "apexon_emp_id": apexon_emp_id
+                })
+            else:
+                # Employee number exists, but its Apexon ID differs
+                conflicts.append({
+                    "employee_number": employee_number,
+                    "employee_name": employee_name,
+                    "existing_apexon_emp_id": existing_employee.apexon_emp_id,
+                    "uploaded_apexon_emp_id": apexon_emp_id,
+                    "reason": (
+                        "Employee already has a different Apexon EMP ID."
+                    )
+                })
+
+        elif existing_apexon:
+            # Uploaded Apexon ID is already assigned to another employee
+            conflicts.append({
+                "employee_number": employee_number,
+                "employee_name": employee_name,
+                "uploaded_apexon_emp_id": apexon_emp_id,
+                "reason": (
+                    "Apexon EMP ID is already assigned to another employee."
+                )
+            })
+
+        else:
+            # This is a new mapping
+            new_mappings.append({
+                "employee_number": employee_number,
+                "employee_name": employee_name,
+                "apexon_emp_id": apexon_emp_id
+            })
+
+    # 9. Convert pandas missing values and NumPy values to JSON-safe values
+    def clean_records(records):
+        cleaned_records = []
+
+        for record in records:
+            cleaned_record = {}
+
+            for key, value in record.items():
+                if value is None or pd.isna(value):
+                    cleaned_record[key] = None
+                elif hasattr(value, "item"):
+                    cleaned_record[key] = value.item()
+                else:
+                    cleaned_record[key] = value
+
+            cleaned_records.append(cleaned_record)
+
+        return cleaned_records
+
+    new_mappings = clean_records(new_mappings)
+    already_exists = clean_records(already_exists)
+    conflicts = clean_records(conflicts)
+    invalid_records = clean_records(invalid_records)
+
+    processing_logger.info(
+        "import-preview[worker]: classification complete - new=%d already_exists=%d "
+        "conflicts=%d invalid=%d (total %.2fs)",
+        len(new_mappings), len(already_exists), len(conflicts), len(invalid_records),
+        time.monotonic() - stage_t0
+    )
+
+    # 10. Return preview only. No database changes are made here.
+    return {
+        "message": "Import preview generated successfully.",
+        "summary": {
+            "new_mappings": len(new_mappings),
+            "already_exists": len(already_exists),
+            "conflicts": len(conflicts),
+            "invalid_records": len(invalid_records)
+        },
+        "new_mappings": new_mappings,
+        "already_exists": already_exists,
+        "conflicts": conflicts,
+        "invalid_records": invalid_records
+    }
+
+
 @app.post("/employee-mappings/import-preview",  dependencies=[Depends(require_roles("admin"))])
 async def preview_employee_mapping_import(
     file: UploadFile = File(...),
     db: Session = Depends(get_db)
 ):
     # 1. Validate uploaded file
+    processing_logger.info("import-preview: request received, filename=%r", file.filename)
+
     if not (file.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(
             status_code=400,
             detail="Please upload an .xlsx file."
         )
 
+    request_t0 = time.monotonic()
     try:
-        # 2. Read the uploaded Deployment List workbook
+        # The actual parsing/comparison work is entirely synchronous and
+        # CPU-bound, so it runs on a worker thread instead of the event loop
+        # (see _build_employee_mapping_preview).
         contents = await file.read()
-
-        deployment_df = pd.read_excel(
-            BytesIO(contents),
-            sheet_name="Sheet1"
+        processing_logger.info(
+            "import-preview: file.read() complete, %d bytes (%.2fs); dispatching to worker thread",
+            len(contents), time.monotonic() - request_t0
         )
 
-        # 3. Validate required columns
-        required_columns = [
-            "Client Emp. ID",
-            "Apexon EMP ID",
-            "Employee Name"
-        ]
+        result = await run_in_threadpool(_build_employee_mapping_preview, contents, db)
 
-        missing_columns = [
-            column
-            for column in required_columns
-            if column not in deployment_df.columns
-        ]
-
-        if missing_columns:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Missing required columns: {missing_columns}"
-            )
-
-        # 4. Keep only the columns needed for employee mapping
-        deployment_df = deployment_df[required_columns].copy()
-
-        # 5. Normalize employee IDs and employee names
-        deployment_df["Client Emp. ID"] = (
-            deployment_df["Client Emp. ID"].apply(normalize_employee_id)
+        processing_logger.info(
+            "import-preview: worker thread returned, sending response (%.2fs total)",
+            time.monotonic() - request_t0
         )
-
-        deployment_df["Apexon EMP ID"] = (
-            deployment_df["Apexon EMP ID"].apply(normalize_employee_id)
-        )
-
-        deployment_df["Employee Name"] = (
-            deployment_df["Employee Name"]
-            .fillna("")
-            .astype(str)
-            .str.strip()
-        )
-
-        # 6. Retrieve existing mappings from PostgreSQL
-        existing_mappings = db.query(EmployeeMapping).all()
-
-        # Normalize database values too, so Excel and database IDs compare consistently
-        employee_lookup = {
-            normalize_employee_id(employee.employee_number): employee
-            for employee in existing_mappings
-            if normalize_employee_id(employee.employee_number)
-        }
-
-        apexon_lookup = {
-            normalize_employee_id(employee.apexon_emp_id): employee
-            for employee in existing_mappings
-            if normalize_employee_id(employee.apexon_emp_id)
-        }
-
-        # 7. Prepare classification lists
-        new_mappings = []
-        already_exists = []
-        conflicts = []
-        invalid_records = []
-
-        seen_employee_numbers = set()
-        seen_apexon_ids = set()
-
-        # 8. Compare uploaded records with existing mappings
-        for _, row in deployment_df.iterrows():
-            employee_number = row["Client Emp. ID"]
-            apexon_emp_id = row["Apexon EMP ID"]
-            employee_name = row["Employee Name"]
-
-            # Check for missing required information
-            if (pd.isna(employee_number) or pd.isna(apexon_emp_id) or pd.isna(employee_name) or not str(employee_number).strip() or not str(apexon_emp_id).strip() or not str(employee_name).strip()):
-                invalid_records.append({
-                    "employee_number": employee_number,
-                    "employee_name": employee_name,
-                    "apexon_emp_id": apexon_emp_id,
-                    "reason": "Missing required employee information."
-                })
-                continue
-
-            # Check duplicates inside the uploaded Excel file
-            if (
-                employee_number in seen_employee_numbers
-                or apexon_emp_id in seen_apexon_ids
-            ):
-                invalid_records.append({
-                    "employee_number": employee_number,
-                    "employee_name": employee_name,
-                    "apexon_emp_id": apexon_emp_id,
-                    "reason": (
-                        "Duplicate employee number or Apexon EMP ID "
-                        "in uploaded file."
-                    )
-                })
-                continue
-
-            seen_employee_numbers.add(employee_number)
-            seen_apexon_ids.add(apexon_emp_id)
-
-            existing_employee = employee_lookup.get(employee_number)
-            existing_apexon = apexon_lookup.get(apexon_emp_id)
-
-            if existing_employee:
-                existing_apexon_id = normalize_employee_id(
-                    existing_employee.apexon_emp_id
-                )
-
-                if existing_apexon_id == apexon_emp_id:
-                    # Employee number and Apexon ID already match
-                    already_exists.append({
-                        "employee_number": employee_number,
-                        "employee_name": employee_name,
-                        "apexon_emp_id": apexon_emp_id
-                    })
-                else:
-                    # Employee number exists, but its Apexon ID differs
-                    conflicts.append({
-                        "employee_number": employee_number,
-                        "employee_name": employee_name,
-                        "existing_apexon_emp_id": existing_employee.apexon_emp_id,
-                        "uploaded_apexon_emp_id": apexon_emp_id,
-                        "reason": (
-                            "Employee already has a different Apexon EMP ID."
-                        )
-                    })
-
-            elif existing_apexon:
-                # Uploaded Apexon ID is already assigned to another employee
-                conflicts.append({
-                    "employee_number": employee_number,
-                    "employee_name": employee_name,
-                    "uploaded_apexon_emp_id": apexon_emp_id,
-                    "reason": (
-                        "Apexon EMP ID is already assigned to another employee."
-                    )
-                })
-
-            else:
-                # This is a new mapping
-                new_mappings.append({
-                    "employee_number": employee_number,
-                    "employee_name": employee_name,
-                    "apexon_emp_id": apexon_emp_id
-                })
-
-        # 9. Convert pandas missing values and NumPy values to JSON-safe values
-        def clean_records(records):
-            cleaned_records = []
-
-            for record in records:
-                cleaned_record = {}
-
-                for key, value in record.items():
-                    if value is None or pd.isna(value):
-                        cleaned_record[key] = None
-                    elif hasattr(value, "item"):
-                        cleaned_record[key] = value.item()
-                    else:
-                        cleaned_record[key] = value
-
-                cleaned_records.append(cleaned_record)
-
-            return cleaned_records
-
-        new_mappings = clean_records(new_mappings)
-        already_exists = clean_records(already_exists)
-        conflicts = clean_records(conflicts)
-        invalid_records = clean_records(invalid_records)
-
-        # 10. Return preview only. No database changes are made here.
-        return {
-            "message": "Import preview generated successfully.",
-            "summary": {
-                "new_mappings": len(new_mappings),
-                "already_exists": len(already_exists),
-                "conflicts": len(conflicts),
-                "invalid_records": len(invalid_records)
-            },
-            "new_mappings": new_mappings,
-            "already_exists": already_exists,
-            "conflicts": conflicts,
-            "invalid_records": invalid_records
-        }
+        return result
 
     except HTTPException:
+        processing_logger.warning(
+            "import-preview: failed with HTTPException after %.2fs", time.monotonic() - request_t0
+        )
         raise
 
     except Exception as e:
+        processing_logger.exception(
+            "import-preview: failed with unexpected error after %.2fs", time.monotonic() - request_t0
+        )
         raise HTTPException(
             status_code=400,
             detail=f"Unable to read Deployment List: {str(e)}"

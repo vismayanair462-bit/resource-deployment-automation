@@ -8,13 +8,71 @@ import {
   Eye,
   X
 } from "lucide-react";
+
 import { useState, useEffect } from "react";
 import ExcelJS from "exceljs";
+import { getApplicationPreferences } from "../services/api";
+import { formatDate } from "../utils/formatDate";
+
+function formatCellValue(cell, dateFormat = "DD-MM-YYYY") {
+  const value = cell.value;
+
+  if (value === null || value === undefined) {
+    return "";
+  }
+
+  // Format JavaScript Date objects using the saved date-format preference
+  if (value instanceof Date && !isNaN(value.getTime())) {
+    return formatDate(value, dateFormat);
+  }
+
+  // Handle Excel rich text cells
+  if (typeof value === "object") {
+    if (value.richText) {
+      return value.richText.map(item => item.text).join("");
+    }
+
+    if (value.text !== undefined) {
+      return value.text;
+    }
+
+    if (value.result !== undefined) {
+      return formatCellValue({ value: value.result }, dateFormat);
+    }
+  }
+
+  // Handle date strings that contain time and timezone, using the saved
+  // date-format preference
+  if (
+    typeof value === "string" &&
+    /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s/.test(value)
+  ) {
+    if (!isNaN(new Date(value).getTime())) {
+      return formatDate(value, dateFormat);
+    }
+  }
+
+  return String(value);
+}
 
 function ResultsPanel({ results, generatedFile }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewRows, setPreviewRows] = useState([]);
   const [previewError, setPreviewError] = useState("");
+  const [dateFormat, setDateFormat] = useState("DD-MM-YYYY");
+
+  useEffect(() => {
+    async function fetchPreferences() {
+      try {
+        const response = await getApplicationPreferences();
+        setDateFormat(response.data.date_format || "DD-MM-YYYY");
+      } catch (err) {
+        console.error("Unable to fetch date format preference:", err);
+      }
+    }
+
+    fetchPreferences();
+  }, []);
 
   useEffect(() => {
     async function loadPreviewData() {
@@ -51,7 +109,7 @@ function ResultsPanel({ results, generatedFile }) {
 
           for (let colNumber = 1; colNumber <= 9; colNumber++) {
             const cell = row.getCell(colNumber);
-            rowData.push(cell.text ?? "");
+            rowData.push(formatCellValue(cell, dateFormat));
           }
 
           rows.push(rowData);
@@ -75,7 +133,10 @@ function ResultsPanel({ results, generatedFile }) {
 
     const link = document.createElement("a");
     link.href = downloadUrl;
-    link.download = `Deployment_List_${results.reportingMonth.replace(" ", "_")}.xlsx`;
+    link.download = `Deployment_List_${results.reportingMonth.replace(
+      " ",
+      "_"
+    )}.xlsx`;
 
     document.body.appendChild(link);
     link.click();
@@ -99,6 +160,7 @@ function ResultsPanel({ results, generatedFile }) {
 
       <div className="success-message">
         <CheckCircle size={25} />
+
         <div>
           <h3>
             {results
@@ -136,6 +198,7 @@ function ResultsPanel({ results, generatedFile }) {
 
       <div className="download-section">
         <FileSpreadsheet color="#159653" />
+
         <span>Deployment List</span>
 
         <button
@@ -166,7 +229,8 @@ function ResultsPanel({ results, generatedFile }) {
             </div>
 
             <span>
-              5 of {previewRows.length - 1} records
+              {Math.min(5, previewRows.length - 1)} of{" "}
+              {previewRows.length - 1} records
             </span>
           </div>
 
@@ -195,7 +259,8 @@ function ResultsPanel({ results, generatedFile }) {
           </div>
 
           <p className="quick-preview-footer">
-            Showing 5 of {previewRows.length - 1} records.
+            Showing {Math.min(5, previewRows.length - 1)} of{" "}
+            {previewRows.length - 1} records.
             Use Preview to view the complete deployment list.
           </p>
         </div>
@@ -207,9 +272,7 @@ function ResultsPanel({ results, generatedFile }) {
             <div className="preview-header">
               <div>
                 <h2>Deployment List Preview</h2>
-                <p>
-                  {previewRows.length - 1} employee records
-                </p>
+                <p>{previewRows.length - 1} employee records</p>
               </div>
 
               <button

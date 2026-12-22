@@ -568,7 +568,7 @@ function Settings() {
 
       {/* APPLICATION PREFERENCES */}
 
-      <div className="settings-section">
+      <div className="settings-section application-preferences-section">
         <h3>Application Preferences</h3>
 
         <p>
@@ -579,7 +579,7 @@ function Settings() {
           <p>Loading application preferences...</p>
         ) : (
           <form
-            className="email-configuration-form"
+            className="application-preferences-form"
             onSubmit={handleSavePreferences}
           >
             <div className="email-config-field">

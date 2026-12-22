@@ -1535,6 +1535,163 @@
   }
 }
 
+/* ==============================
+   BULK IMPORT - CONFIRMATION MODAL
+   (.import-modal-overlay / .import-confirm-modal / .import-modal-icon /
+   .import-modal-summary / .import-modal-warning / .import-modal-actions /
+   .cancel-import-btn / .confirm-import-btn, rendered by BulkImport.jsx)
+   These classes previously had no CSS rules anywhere in the project, so
+   the dialog rendered with no card styling, no spacing between the label
+   and value of each summary row, and unstyled buttons. Mirrors the
+   existing .preview-overlay/.preview-modal pattern above and the app's
+   navy/blue palette used elsewhere on this page (#1e3a8a / #172554).
+============================== */
+
+.import-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 24px;
+}
+
+.import-confirm-modal {
+  background: #ffffff;
+  width: 95%;
+  max-width: 480px;
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.2);
+  padding: 28px;
+  box-sizing: border-box;
+}
+
+.import-modal-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  margin: 0 0 16px;
+  border-radius: 50%;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.import-confirm-modal h2 {
+  font-size: 19px;
+  font-weight: 700;
+  color: #172554;
+  margin: 0 0 8px;
+}
+
+.import-confirm-modal > p {
+  color: #64748b;
+  font-size: 13px;
+  margin: 0 0 20px;
+}
+
+.import-modal-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: #e2e8f0;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 20px;
+}
+
+.import-modal-summary > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  background: #f8fafc;
+}
+
+.import-modal-summary > div > span {
+  color: #475569;
+  font-size: 13px;
+}
+
+.import-modal-summary > div > strong {
+  color: #1e3a8a;
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.import-modal-warning {
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #9a3412;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 24px;
+}
+
+.import-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.import-modal-actions button {
+  padding: 11px 20px;
+  border-radius: 7px;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.import-modal-actions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cancel-import-btn {
+  background: #ffffff;
+  color: #1e3a8a;
+  border: 1px solid #cbd5e1;
+}
+
+.cancel-import-btn:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.confirm-import-btn {
+  background: #1e3a8a;
+  color: #ffffff;
+  border: 1px solid #1e3a8a;
+}
+
+.confirm-import-btn:hover:not(:disabled) {
+  background: #1e40af;
+}
+
+@media (max-width: 480px) {
+  .import-confirm-modal {
+    padding: 20px;
+  }
+
+  .import-modal-actions {
+    flex-direction: column-reverse;
+  }
+
+  .import-modal-actions button {
+    width: 100%;
+  }
+}
+
 
 /* Email Configuration Form */
 

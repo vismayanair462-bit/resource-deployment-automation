@@ -1,5 +1,5 @@
-import { useState } from "react";
-import API from "../services/api";
+import { useState, useEffect } from "react";
+import API, { getApplicationPreferences } from "../services/api";
 
 function getErrorMessage(err, fallbackMessage) {
   const detail = err.response?.data?.detail;
@@ -24,10 +24,15 @@ function getErrorMessage(err, fallbackMessage) {
   return fallbackMessage;
 }
 
-function SearchableTable({ records = [], columns }) {
+function SearchableTable({ records = [], columns, pageSize = 10 }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const pageSize = 10;
+
+  // Reset to page 1 whenever the saved records-per-page preference changes
+  // (e.g. once the preference finishes loading after the initial default).
+  useEffect(() => {
+    setPage(1);
+  }, [pageSize]);
 
   const filteredRecords = records.filter((record) =>
     Object.values(record).some((value) =>
@@ -112,10 +117,16 @@ function SearchableConflictTable({
   records = [],
   selectedConflicts,
   onToggle,
+  pageSize = 10,
 }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const pageSize = 10;
+
+  // Reset to page 1 whenever the saved records-per-page preference changes
+  // (e.g. once the preference finishes loading after the initial default).
+  useEffect(() => {
+    setPage(1);
+  }, [pageSize]);
 
   const filteredRecords = records.filter((record) =>
     Object.values(record).some((value) =>
@@ -215,6 +226,21 @@ function BulkImport() {
   const [error, setError] = useState("");
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [importResult, setImportResult] = useState(null);
+  const [recordsPerPage, setRecordsPerPage] = useState(10);
+
+  useEffect(() => {
+    async function fetchPreferences() {
+      try {
+        const response = await getApplicationPreferences();
+        setRecordsPerPage(Number(response.data.records_per_page) || 10);
+      } catch (err) {
+        console.error("Unable to fetch records-per-page preference:", err);
+        // Leave recordsPerPage at its safe default of 10.
+      }
+    }
+
+    fetchPreferences();
+  }, []);
 
   async function handlePreview() {
     if (!file) {
@@ -530,6 +556,7 @@ function BulkImport() {
               { key: "employee_name", label: "Employee Name" },
               { key: "apexon_emp_id", label: "Apexon EMP ID" },
             ]}
+            pageSize={recordsPerPage}
           />
 
           <h3>Already Existing Mappings</h3>
@@ -540,6 +567,7 @@ function BulkImport() {
               { key: "employee_name", label: "Employee Name" },
               { key: "apexon_emp_id", label: "Apexon EMP ID" },
             ]}
+            pageSize={recordsPerPage}
           />
 
           <h3>Conflicts – Approval Required</h3>
@@ -550,6 +578,7 @@ function BulkImport() {
               records={preview.conflicts}
               selectedConflicts={selectedConflicts}
               onToggle={toggleConflict}
+              pageSize={recordsPerPage}
             />
           )}
 
@@ -561,6 +590,7 @@ function BulkImport() {
               { key: "employee_name", label: "Employee Name" },
               { key: "reason", label: "Reason" },
             ]}
+            pageSize={recordsPerPage}
           />
 
           <button onClick={handleConfirmImport} disabled={loading}>

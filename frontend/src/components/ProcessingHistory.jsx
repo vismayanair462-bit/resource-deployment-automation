@@ -13,11 +13,20 @@ function ProcessingHistory() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [dateFormat, setDateFormat] = useState("DD-MM-YYYY");
+  const [recordsPerPage, setRecordsPerPage] = useState(10);
+  const [statusFilter, setStatusFilter] = useState("All");
+  const [currentPage, setCurrentPage] = useState(1);
 
   useEffect(() => {
     fetchHistory();
     fetchPreferences();
   }, []);
+
+  // Reset to page 1 whenever the status filter or the records-per-page
+  // preference changes, so the user never lands on a stale/out-of-range page.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, recordsPerPage]);
 
   async function fetchHistory() {
     try {
@@ -34,6 +43,7 @@ function ProcessingHistory() {
     try {
       const response = await getApplicationPreferences();
       setDateFormat(response.data.date_format || "DD-MM-YYYY");
+      setRecordsPerPage(Number(response.data.records_per_page) || 10);
     } catch (err) {
       console.error("Unable to fetch date format preference:", err);
     }
@@ -57,6 +67,25 @@ function ProcessingHistory() {
   const failedRuns = history.filter(
     (record) => record.status === "Failed"
   ).length;
+
+  // Apply the status filter before pagination. "status" comes straight from
+  // the API response, which maps the backend's processing_status column to
+  // exactly two literal values: "Success" and "Failed".
+  const filteredHistory =
+    statusFilter === "All"
+      ? history
+      : history.filter((record) => record.status === statusFilter);
+
+  const totalPages = Math.max(
+    Math.ceil(filteredHistory.length / recordsPerPage),
+    1
+  );
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const startIndex = (safeCurrentPage - 1) * recordsPerPage;
+  const paginatedHistory = filteredHistory.slice(
+    startIndex,
+    startIndex + recordsPerPage
+  );
 
   return (
     <div className="processing-history">
@@ -99,8 +128,24 @@ function ProcessingHistory() {
         </div>
       </div>
 
+      <div>
+        <label htmlFor="history-status-filter-select">Status</label>
+        <select
+          id="history-status-filter-select"
+          className="bulk-import-search"
+          value={statusFilter}
+          onChange={(event) => setStatusFilter(event.target.value)}
+        >
+          <option value="All">All</option>
+          <option value="Success">Success</option>
+          <option value="Failed">Failed</option>
+        </select>
+      </div>
+
       {history.length === 0 ? (
         <p>No processing records found.</p>
+      ) : filteredHistory.length === 0 ? (
+        <p>No processing records match the selected status filter.</p>
       ) : (
         <div className="history-table-container">
           <table className="history-table">
@@ -121,7 +166,7 @@ function ProcessingHistory() {
             </thead>
 
             <tbody>
-              {history.map((record) => (
+              {paginatedHistory.map((record) => (
                 <tr key={record.id}>
                   <td>{record.filename}</td>
                   <td>{record.reporting_month}</td>
@@ -154,6 +199,36 @@ function ProcessingHistory() {
               ))}
             </tbody>
           </table>
+
+          <div className="bulk-import-pagination">
+            <span>
+              Showing{" "}
+              {filteredHistory.length === 0 ? 0 : startIndex + 1}
+              {" - "}
+              {Math.min(startIndex + recordsPerPage, filteredHistory.length)}
+              {" of "}
+              {filteredHistory.length} records
+            </span>
+
+            <div>
+              <button
+                disabled={safeCurrentPage === 1}
+                onClick={() => setCurrentPage(safeCurrentPage - 1)}
+              >
+                Previous
+              </button>
+              <span>
+                {" "}
+                Page {safeCurrentPage} of {totalPages}{" "}
+              </span>
+              <button
+                disabled={safeCurrentPage >= totalPages}
+                onClick={() => setCurrentPage(safeCurrentPage + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
